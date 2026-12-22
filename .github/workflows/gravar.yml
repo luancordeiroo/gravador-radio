@@ -1,19 +1,16 @@
 name: Gravar radio
 on:
-  schedule:
-    - cron: "30 12 * * 1-5"
   workflow_dispatch:
     inputs:
       minutos:
-        description: "Gravar AGORA por quantos minutos (2h15 = 135)"
-        default: "135"
-env:
-  INICIO: "10:00"
-  FIM: "12:02"
+        description: "Gravar AGORA por quantos minutos"
+        default: "126"
+permissions:
+  contents: read
 jobs:
   gravar:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 330
     steps:
       - name: Instalar ferramentas
         run: |
@@ -25,26 +22,22 @@ jobs:
           STREAM_URL: ${{ secrets.STREAM_URL }}
           MINUTOS: ${{ github.event.inputs.minutos }}
         run: |
-          if [ -n "$MINUTOS" ]; then
-            DUR=$((MINUTOS*60))
-          else
-            START=$(TZ=America/Sao_Paulo date -d "today $INICIO" +%s)
-            END=$(TZ=America/Sao_Paulo date -d "today $FIM" +%s)
-            NOW=$(date +%s)
-            if [ $NOW -lt $START ]; then sleep $((START-NOW)); fi
-            DUR=$((END-$(date +%s)))
-            if [ $DUR -le 0 ]; then echo "Fora do horário"; exit 1; fi
-          fi
           NOME="radio_$(TZ=America/Sao_Paulo date +%F_%Hh%M).mp3"
-          ffmpeg -nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10 -i "$STREAM_URL" -t "$DUR" -vn -c:a libmp3lame -b:a 96k "$NOME"
-          echo "NOME=$NOME" >> $GITHUB_ENV
-      - name: Guardar copia (so manual)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: gravacao-manual
-          path: radio_*.mp3
-          retention-days: 3
+          echo "NOME=$NOME" >> "$GITHUB_ENV"
+          FIM=$(( $(date +%s) + MINUTOS*60 ))
+          N=0
+          while :; do
+            RESTA=$(( FIM - $(date +%s) ))
+            if [ "$RESTA" -le 5 ]; then break; fi
+            N=$((N+1))
+            PARTE=$(printf "parte_%04d.mp3" "$N")
+            ffmpeg -nostdin -hide_banner -loglevel warning -rw_timeout 30000000 -i "$STREAM_URL" -t "$RESTA" -vn -ar 44100 -ac 2 -c:a libmp3lame -b:a 96k "$PARTE" || true
+            if [ -s "$PARTE" ]; then echo "file '$PARTE'" >> lista.txt; fi
+            sleep 3
+          done
+          if [ ! -s lista.txt ]; then echo "Nada foi gravado: stream fora do ar"; exit 1; fi
+          ffmpeg -nostdin -hide_banner -loglevel warning -f concat -safe 0 -i lista.txt -c copy "$NOME"
+          ls -lh "$NOME"
       - name: Enviar ao Drive
         env:
           RCLONE_CONFIG_GD_TYPE: drive
@@ -55,3 +48,11 @@ jobs:
         run: |
           rclone copy "$NOME" GD:Gravacoes
           rclone delete GD:Gravacoes --min-age 30d
+      - name: Guardar copia se o Drive falhar
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gravacao
+          path: radio_*.mp3
+          if-no-files-found: ignore
+          retention-days: 7
