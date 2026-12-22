@@ -1,0 +1,1 @@
+Gravador Radio é um app de uso pessoal. Ele só salva gravações no Google Drive do próprio dono e não coleta nem compartilha dados.
